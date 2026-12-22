@@ -15,7 +15,7 @@ import { mentionsFor } from "./mentions.js";
 import { judgeModel, modelEl, modelSig, refreshJudgeModel } from "./model-label.js";
 import { autoRead, autoReadEl, canSpeak, speak, speakButton, speakSlot } from "./voice.js";
 import { createReveal } from "./reveal.js";
-import { loadHighlighter } from "./code.js";
+import { onHighlighter } from "./code.js";
 import { renderCta } from "./cta.js";
 import { acceptDrops, createTray, messageImagesEl } from "./images.js";
 import { canTalk, talkBusy } from "./dictation.js";
@@ -209,7 +209,7 @@ export function installCard() {
     /* storage unavailable */
   }
   app.listeners.add(() => render());
-  loadHighlighter(() => render());
+  onHighlighter(() => render());
   // Images dropped on the pane join whichever answer box it shows, while that box takes them.
   acceptDrops(pane, () => {
     const attach = pane.querySelector(".attach");

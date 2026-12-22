@@ -3,7 +3,7 @@
 // Every button here is one of the family's (`.btn` with a size and a variant, styles.css): nothing styles a bare
 // <button> by its place on the board.
 import { app, api } from "./app.js";
-import { renderMarkdown, diagramElement } from "./markdown.js";
+import { renderMarkdown, diagramElement, loadMermaid } from "./markdown.js";
 import { codeElement, fillCode, copyButton, canCopy } from "./code.js";
 import { LANGS } from "./code-model.js";
 import { registerRegion, setRegion, region } from "./keys.js";
@@ -579,6 +579,9 @@ function liveCode(ed, onInput, { lang = () => (ed.lang === PLAIN ? "text" : ed.l
 /** A diagram's parse error as the editor shows it: the first lines, which carry the source line and the caret under the fault. */
 const parseError = (e) => String(e && e.message ? e.message : e).split("\n").slice(0, 3).join("\n");
 
+/** Rejects with mermaid's own words when `source` does not parse; without mermaid there is nothing to check it with. */
+const parseDiagram = async (source) => ((await loadMermaid()) ? window.mermaid.parse(source) : null);
+
 /** Renders a note or diagram body into `preview`; a diagram that does not parse shows its error in `err` and keeps the last render. */
 function renderPreview(ed, preview, err) {
   const seq = ++previewSeq;
@@ -586,9 +589,8 @@ function renderPreview(ed, preview, err) {
     preview.replaceChildren(el("div", "nothing", t("board.nothingToPreview")));
     return;
   }
-  if (ed.kind === "diagram" && window.mermaid) {
-    window.mermaid
-      .parse(ed.body)
+  if (ed.kind === "diagram") {
+    parseDiagram(ed.body)
       .then(() => {
         if (seq !== previewSeq || state.editor !== ed) return;
         err.hidden = true;
@@ -722,13 +724,13 @@ function editorEl(ed) {
     err.hidden = true;
     const checkDiagram = () => {
       // while writing, only the error line updates; the drawing waits for Preview
-      if (ed.kind !== "diagram" || !window.mermaid) return;
+      if (ed.kind !== "diagram") return;
       const seq = ++previewSeq;
       if (!ed.body.trim()) {
         err.hidden = true;
         return;
       }
-      window.mermaid.parse(ed.body).then(() => {
+      parseDiagram(ed.body).then(() => {
         if (seq === previewSeq) err.hidden = true;
       }).catch((e) => {
         if (seq !== previewSeq) return;

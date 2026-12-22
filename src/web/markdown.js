@@ -18,7 +18,25 @@ import { thinkingEl } from "./thinking.js";
 const nodeCache = new Map(); // diagram source → parsed SVG node, cloned on repeat appends
 const pending = new Map(); // diagram source → in-flight render promise, shared across frames
 let mermaidReady = false;
+let mermaidLoading = null;
 let diagramSeq = 0;
+
+/** Fetches mermaid (3.5 MB) with the first diagram, not with the page. False when it cannot be had; the next diagram asks again. */
+export function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(true);
+  mermaidLoading ??= new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = "/vendor/mermaid.js";
+    script.addEventListener("load", () => resolve(true));
+    script.addEventListener("error", () => {
+      script.remove();
+      mermaidLoading = null;
+      resolve(false);
+    });
+    document.head.append(script);
+  });
+  return mermaidLoading;
+}
 
 function mermaidInit() {
   if (mermaidReady) return true;
@@ -111,15 +129,14 @@ export function diagramElement(source, { cache = true, pin = null } = {}) {
     holder.append(nodeCache.get(source).cloneNode(true));
     return box;
   }
-  if (!mermaidInit()) {
-    holder.append(sourceBlock(source));
-    return box;
-  }
   holder.replaceChildren(thinkingEl(t("markdown.drawingDiagram")));
   let p = cache ? pending.get(source) : undefined;
   if (!p) {
-    p = window.mermaid
-      .render(`diagram-${++diagramSeq}`, source)
+    p = loadMermaid()
+      .then(() => {
+        if (!mermaidInit()) throw new Error("mermaid did not load"); // the fence shows its source
+        return window.mermaid.render(`diagram-${++diagramSeq}`, source);
+      })
       .then(({ svg }) => {
         pending.delete(source);
         return svg;

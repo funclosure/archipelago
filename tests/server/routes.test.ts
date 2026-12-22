@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../../src/server/index.ts";
+import { fileResponse } from "../../src/server/static-files.ts";
 import { openDatabase } from "../../src/core/db.ts";
 import { upsertDomain } from "../../src/core/repositories/domainRepository.ts";
 import { upsertIsland } from "../../src/core/repositories/islandRepository.ts";
@@ -155,6 +156,39 @@ test("static files are served fresh and traversal is blocked", async () => {
   expect((await fetch(base + "/missing.js")).status).toBe(404);
   expect((await fetch(base + "/%E0%A4%A")).status).toBe(404);
   expect((await fetch(base + "/%00")).status).toBe(404);
+});
+
+test("an unchanged file costs an empty 304, and text travels gzipped only to a browser that takes it", async () => {
+  const plain = await fetch(base + "/vendor/mermaid.js", { headers: { "accept-encoding": "identity" } });
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+  const body = await plain.text();
+  const zipped = await fetch(base + "/vendor/mermaid.js", { headers: { "accept-encoding": "gzip" }, decompress: false } as RequestInit);
+  expect(zipped.headers.get("content-encoding")).toBe("gzip");
+  const bytes = new Uint8Array(await zipped.arrayBuffer());
+  expect(bytes.length).toBeLessThan(body.length / 2);
+  expect(new TextDecoder().decode(Bun.gunzipSync(bytes))).toBe(body);
+  const etag = plain.headers.get("etag")!;
+  expect(zipped.headers.get("etag")).toBe(etag);
+  const again = await fetch(base + "/vendor/mermaid.js", { headers: { "if-none-match": etag } });
+  expect(again.status).toBe(304);
+  expect(await again.text()).toBe("");
+  expect((await fetch(base + "/", { headers: { "if-none-match": '"another"' } })).status).toBe(200);
+});
+
+test("an edited file is served on the next request, with no restart", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "archipelago-static-"));
+  const path = join(dir, "a.js");
+  const req = (tag?: string) => new Request("http://localhost/a.js", { headers: { "accept-encoding": "gzip", ...(tag ? { "if-none-match": tag } : {}) } });
+  const read = async (res: Response) => new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await res.arrayBuffer())));
+  writeFileSync(path, "a".repeat(2000));
+  const first = await fileResponse(req(), path);
+  expect(await read(first)).toBe("a".repeat(2000));
+  writeFileSync(path, "b".repeat(2001));
+  const second = await fileResponse(req(first.headers.get("etag")!), path);
+  expect(second.status).toBe(200);
+  expect(await read(second)).toBe("b".repeat(2001));
+  rmSync(dir, { recursive: true });
 });
 
 test("probe opens a thread: the judge asks first, the reply is stored, the stream ends with done", async () => {
