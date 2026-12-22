@@ -6,6 +6,7 @@ import {
   drawGraticule, drawRose, drawVignette, drawWake, drawBoat, stipplePaths, isAnimating, NAME_FONT, BOAT_PX,
 } from "./draw.js";
 import { voyageRoute, offshorePoint, voyageAt, voyageBounds, fitScale, cameraAt, pointAt, wakeTo, sailMs } from "./voyage-model.js";
+import { arriveFrom, headingOf, passageAt } from "./passage-model.js";
 import { seaMembers, lettering, letteringBox, stippleDots, seaSpot, SEA_FONT } from "./sea-model.js";
 import { placeRemoveButton, saveSeaPosition, seaEditing } from "./seas.js";
 import { draftSeas } from "./chart-model.js";
@@ -16,6 +17,8 @@ import { boxScale, COAST, HALO_R, LAMP_R, STAR, WATER } from "./contour.js";
 import { graticule, roseSpot, headerFade, positionSum, differs } from "./furniture-model.js";
 import { installInteractions, select } from "./interactions.js";
 import { installCard } from "./card.js";
+import { loadMermaid } from "./markdown.js";
+import { loadHighlighter } from "./code.js";
 import { installOutline } from "./outline.js";
 import { installAbout } from "./learner.js";
 import { installImages } from "./images.js";
@@ -88,6 +91,7 @@ function resize() {
   canvas.height = Math.round(app.size.h * dpr);
   canvas.style.width = app.size.w + "px";
   canvas.style.height = app.size.h + "px";
+  passing = null; // the map being left was another shape
   redraw(); // sizing a canvas clears it
   roseDue = true; // home is another shape now: the rose finds its water again
   fitHome(insets());
@@ -172,6 +176,7 @@ function applySnapshot(snapshot) {
   const sameScale = app.snapshot !== null && samePath(app.snapshot, snapshot);
   const previous = sameScale ? new Map(app.nodes.map((n) => [n.slug, n])) : new Map();
   const isFirstSnapshot = app.snapshot === null;
+  if (!sameScale) setPassing(snapshot); // before anything of the old scale is let go
   app.snapshot = snapshot;
   app.version = snapshot.version;
   app.nodes = buildNodes(snapshot, previous, app.mode);
@@ -204,15 +209,59 @@ function applySnapshot(snapshot) {
     if (isFirstSnapshot) {
       fitHome({ ...insets(), right: 0 });
       app.camera.snapHome();
+    } else if (passing) {
+      fitHome(insets());
+      Object.assign(app.camera.state, arriveFrom(app.camera.home, passing.heading, mapMiddle())); // frameSelection glides the rest
     }
     frameSelection(); // the listeners have opened or closed the pane; refit home to the map area and frame the selection or go home
   }
 }
 
+/** The map being left while another scale's comes in: { image (null: open sea, the first map), at, heading, start }; see passage-model.js. */
+let passing = null;
+
+/** The middle of the map area, in screen px. */
+function mapMiddle() {
+  const { left, right, top, bottom } = app.covered;
+  return { x: left + (app.size.w - left - right) / 2, y: top + (app.size.h - top - bottom) / 2 };
+}
+
+/** Keeps the map as it stands to fade out over the next one. Nothing under reduced motion: the maps swap at once. */
+function setPassing(next) {
+  passing = null;
+  if (stillMotion?.matches || !canvas.width || !canvas.height) return;
+  const start = performance.now();
+  if (!app.snapshot) {
+    passing = { image: null, at: { x: 0, y: 0 }, heading: 0, start };
+    return;
+  }
+  const image = document.createElement("canvas");
+  image.width = canvas.width;
+  image.height = canvas.height;
+  image.getContext("2d").drawImage(canvas, 0, 0);
+  // Sailing closer, the old map opens round the island being entered; any other way, round the middle.
+  const into = app.nodes.find((n) => n.slug === next.scale.path.at(-1)?.slug);
+  const cam = app.camera.state;
+  const at = into ? { x: into.x * cam.scale + cam.x, y: into.y * cam.scale + cam.y } : mapMiddle();
+  passing = { image, at, heading: headingOf(app.snapshot.scale.path, next.scale.path), start };
+}
+
+/** The map being left, over the new one. */
+function drawPassing(now, w, h) {
+  const { alpha, scale } = passageAt(passing, now);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (passing.image) {
+    const { x, y } = passing.at;
+    ctx.drawImage(passing.image, x - x * scale, y - y * scale, w * scale, h * scale);
+  } else clear(ctx, w, h);
+  ctx.restore();
+}
+
 let polling = false;
 
 async function poll() {
-  if (polling) return; // a slow refresh must not stack another behind it
+  if (polling || document.hidden) return; // a slow refresh must not stack another behind it; a tab nobody sees asks when it is seen again
   polling = true;
   try {
     const { version } = await api(`/api/version?domain=${encodeURIComponent(app.domain)}`);
@@ -724,10 +773,11 @@ function frame(now) {
   if (!moving && app.placing.size === 0 && !app.placementInFlight) placeSuggestedSeas(app.nodes[0]?.radius ?? 62);
   if (roseDue && !moving && app.placing.size === 0 && app.snapshot) placeRose();
   endVoyage(now);
+  if (passing && passageAt(passing, now).done) passing = null;
   const gliding = app.camera.tick(now);
   const tool = sketchingTool();
   const still = Boolean(stillMotion?.matches);
-  const motion = moving || gliding || app.press !== null || app.voyage !== null || (tool !== undefined && !still) || app.nodes.some((n) => isAnimating(n, now));
+  const motion = moving || gliding || app.press !== null || app.voyage !== null || passing !== null || (tool !== undefined && !still) || app.nodes.some((n) => isAnimating(n, now));
   const cam = app.camera.state;
   const c = app.covered;
   const from = [
@@ -797,6 +847,7 @@ function draw(now, tool) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // screen px from here: what stays put however the map is panned
   if (tool !== undefined) drawSketchingHere(now, tool);
   drawVignette(ctx, w, h, app.covered);
+  if (passing) drawPassing(now, w, h);
 }
 
 /**
@@ -882,6 +933,19 @@ async function syncLanguage() {
   }
 }
 
+const WARM_AFTER_MS = 1200;
+/**
+ * The diagram and code libraries are heavy to read in (mermaid blocks a slow machine for most of a second), so they
+ * never hold up the map; but left to the first thread that needs them, they would stall the glide to its island.
+ * Where a thread is there to be opened they are read once the map is up and the page is idle. An untouched scale waits
+ * for its first diagram.
+ */
+function warmLibraries() {
+  if (!app.snapshot?.islands.some((i) => i.messages > 0)) return;
+  const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (fn) => setTimeout(fn, 0);
+  setTimeout(() => idle(() => void loadMermaid().then(() => idle(loadHighlighter))), WARM_AFTER_MS);
+}
+
 /** The island a link asked for (`?island=<slug>`, its `scale` beside it), taken off the address once read: the selection is never kept there. */
 function linkedIsland() {
   const slug = params.get("island");
@@ -942,7 +1006,11 @@ async function boot() {
   // What a frame cannot see has changed: the palette, a font arriving, a canvas the browser emptied while the tab was away.
   document.addEventListener("theme", redraw);
   document.fonts?.addEventListener?.("loadingdone", redraw);
-  document.addEventListener("visibilitychange", () => document.hidden || redraw());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    redraw();
+    void poll(); // what changed while the tab was away shows at once, not at the next tick
+  });
   window.addEventListener("pageshow", redraw);
   canvas.addEventListener("contextrestored", redraw);
   installCard();
@@ -972,6 +1040,7 @@ async function boot() {
     }
   }
   if (app.snapshot) void syncLanguage();
+  warmLibraries();
   // A link to an island (a place a reply named, or Back to the one that was open) opens it.
   const linked = linkedIsland();
   // A domain made on the page arrives with ?chart=start: open the cartographer and let it sketch.

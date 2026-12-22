@@ -1,5 +1,5 @@
 // Code fences in the log and on the board: shiki tokens → one span per token, coloured by --code-<slot> in styles.css.
-// The highlighter arrives by dynamic import of the server's bundle and its oniguruma wasm
+// The highlighter arrives with the first block of code, by dynamic import of the server's bundle and its oniguruma wasm
 // (/vendor/onig.wasm), so building it is async; until it lands, and for languages it lacks, the
 // block is plain text under the same caption. A failed load warns and leaves the page plain.
 import { LANGS, contourTheme, resolveLang, labelOf, spansOf } from "./code-model.js";
@@ -27,10 +27,16 @@ const WARM = {
 
 let highlighter = null;
 let loading = null;
+let ready = () => {};
 const cache = new Map(); // `${lang}\n${text}` → span lines, closed blocks only
 
-/** Imports the bundle once, builds the highlighter, warms the grammars, and calls onReady once. */
-export function loadHighlighter(onReady) {
+/** Has `fn` called once the highlighter is there. It is fetched by the first block of code, or ahead of it (`warmLibraries` in app.js). */
+export function onHighlighter(fn) {
+  ready = fn;
+}
+
+/** Imports the bundle once, builds the highlighter and warms the grammars. */
+export function loadHighlighter() {
   if (highlighter || loading) return;
   loading = import("/vendor/shiki.js")
     .then(async (m) => {
@@ -49,9 +55,9 @@ export function loadHighlighter(onReady) {
       loading = null; // the page stays plain; a later call may try again
       return false;
     });
-  // Outside the catch: a throw from onReady() is the page's bug, not a highlighter failure.
-  loading.then((ready) => {
-    if (ready) onReady();
+  // Outside the catch: a throw from ready() is the page's bug, not a highlighter failure.
+  loading.then((loaded) => {
+    if (loaded) ready();
   });
 }
 
@@ -158,7 +164,10 @@ export function fillCode(code, tag, text, closed) {
   code.replaceChildren();
   if (!lines) {
     code.textContent = text;
-    if (!highlighter && lang && waiting.length < WAITING_MAX) waiting.push({ code, tag, text, closed });
+    if (!highlighter && lang) {
+      if (waiting.length < WAITING_MAX) waiting.push({ code, tag, text, closed });
+      loadHighlighter();
+    }
     return;
   }
   lines.forEach((line, i) => {

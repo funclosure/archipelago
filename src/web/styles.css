@@ -109,6 +109,9 @@
 }
 /* Reduced motion: every tokenised transition and entrance takes no time (looping animations stop where they are declared). */
 @media (prefers-reduced-motion: reduce) { :root { --t-fast: 0ms; --t-med: 0ms; --t-fade: 0ms; } }
+/* From one page to the next (another domain, another language, the landing page) the old one fades into the new. */
+@media (prefers-reduced-motion: no-preference) { @view-transition { navigation: auto; } }
+::view-transition-group(root) { animation-duration: var(--t-med); animation-timing-function: var(--ease); }
 html, body { margin: 0; height: 100%; background: var(--water); color: var(--text);
   font: var(--fs-base)/1.5 var(--font-ui); overflow: hidden; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 
